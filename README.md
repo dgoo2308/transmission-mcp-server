@@ -56,10 +56,13 @@ A simple MCP server for controlling your Transmission torrent daemon. Supports b
 ## Available Tools
 
 ### `add_torrent`
-Add a new torrent via magnet link or URL.
-- `magnet_or_url`: Magnet link or torrent file URL
+Add a new torrent via magnet link, URL, or local `.torrent` file.
+- `magnet_or_url`: Magnet link, torrent file URL, or local `.torrent` file path
 - `download_dir`: Optional custom download directory
+- `start_torrent`: Start torrent immediately after adding (default: true)
 - `use_socks5`: Use SOCKS5 proxy for this request (default: false)
+
+**Local file support**: When you provide a local `.torrent` file path, the server reads the file, base64 encodes it, and sends it to the remote Transmission daemon via the RPC API's `metainfo` parameter.
 
 ### `control_torrent`
 Start, stop, or remove torrents.
@@ -88,6 +91,7 @@ After setting up Claude Desktop, you can use these commands:
 **Direct connection (local network):**
 - "Show me all my torrents"
 - "Add this magnet link: magnet:?xt=urn:btih:..."
+- "Add this torrent file: /Users/me/Downloads/movie.torrent to /media/Movies"
 - "Stop torrent ID 5"
 - "How much free space do I have?"
 

@@ -10,7 +10,9 @@ import json
 import os
 import sys
 import re
+import base64
 from typing import Optional, Dict, Any, List
+from pathlib import Path
 import httpx
 import socks
 import socket
@@ -148,8 +150,15 @@ def validate_torrent_url(url: str) -> tuple[bool, str]:
         return validate_magnet_link(url)
     elif url.startswith(('http://', 'https://')) and url.endswith('.torrent'):
         return True, "Valid torrent URL"
+    elif url.endswith('.torrent'):
+        # Local file path - check if it exists
+        path = Path(url).expanduser()
+        if path.exists() and path.is_file():
+            return True, "Valid local torrent file"
+        else:
+            return False, f"Local torrent file not found: {url}"
     else:
-        return False, "Invalid URL - must be magnet link or HTTP(S) URL ending in .torrent"
+        return False, "Invalid URL - must be magnet link, HTTP(S) URL ending in .torrent, or local .torrent file path"
 
 
 class TransmissionConfig(BaseModel):
@@ -177,9 +186,11 @@ class TransmissionClient:
         
         # Setup HTTP client
         if socks5_enabled:
-            # Configure SOCKS5 proxy
+            # Configure SOCKS5 proxy using httpx transport
+            import socksio
+            proxy_transport = httpx.HTTPTransport(proxy=f"socks5://{config.socks5_host}:{config.socks5_port}")
             self.client = httpx.Client(
-                proxies=f"socks5://{config.socks5_host}:{config.socks5_port}",
+                transport=proxy_transport,
                 timeout=config.timeout
             )
         else:
@@ -248,14 +259,29 @@ class TransmissionClient:
         return result.get("arguments", {}).get("torrents", [])
     
     def add_torrent(self, magnet_or_url: str, download_dir: Optional[str] = None, start_torrent: bool = True, validate: bool = True) -> Dict[str, Any]:
-        """Add torrent via magnet link or URL"""
+        """Add torrent via magnet link, URL, or local .torrent file"""
         # Validate input if requested
         if validate:
             is_valid, message = validate_torrent_url(magnet_or_url)
             if not is_valid:
                 return {"error": f"Validation failed: {message}"}
         
-        args = {"filename": magnet_or_url}
+        args = {}
+        
+        # Check if this is a local .torrent file
+        if magnet_or_url.endswith('.torrent') and not magnet_or_url.startswith(('http://', 'https://')):
+            # Local file - read and base64 encode
+            path = Path(magnet_or_url).expanduser()
+            if path.exists() and path.is_file():
+                with open(path, 'rb') as f:
+                    file_content = f.read()
+                args["metainfo"] = base64.b64encode(file_content).decode('ascii')
+            else:
+                return {"error": f"Local torrent file not found: {magnet_or_url}"}
+        else:
+            # URL or magnet link
+            args["filename"] = magnet_or_url
+        
         if download_dir:
             args["download-dir"] = download_dir
         
@@ -396,13 +422,13 @@ async def list_tools() -> List[Tool]:
         ),
         Tool(
             name="add_torrent",
-            description="Add a torrent via magnet link or URL",
+            description="Add a torrent via magnet link, URL, or local .torrent file path",
             inputSchema={
                 "type": "object",
                 "properties": {
                     "magnet_or_url": {
                         "type": "string",
-                        "description": "Magnet link or torrent URL"
+                        "description": "Magnet link, torrent URL, or local .torrent file path"
                     },
                     "download_dir": {
                         "type": "string", 
@@ -548,14 +574,26 @@ async def call_tool(name: str, arguments: Dict[str, Any]) -> List[TextContent]:
             download_dir = arguments.get("download_dir")
             start_torrent = arguments.get("start_torrent", True)
             
+            # Detect source type for user feedback
+            if magnet_or_url.startswith('magnet:'):
+                source_type = "magnet link"
+            elif magnet_or_url.startswith(('http://', 'https://')):
+                source_type = "URL"
+            else:
+                source_type = "local file"
+            
             result = client.add_torrent(magnet_or_url, download_dir, start_torrent)
+            
+            # Check for validation/file errors
+            if "error" in result:
+                return [TextContent(type="text", text=f"Error ({proxy_status}): {result['error']}")]
             
             if "torrent-added" in result:
                 torrent = result["torrent-added"]
                 status_text = "and started downloading" if start_torrent else "but not started (paused)"
                 return [TextContent(
                     type="text",
-                    text=f"Torrent added successfully {status_text} ({proxy_status})!\nID: {torrent.get('id')}\nName: {torrent.get('name')}"
+                    text=f"Torrent added successfully from {source_type} {status_text} ({proxy_status})!\nID: {torrent.get('id')}\nName: {torrent.get('name')}"
                 )]
             elif "torrent-duplicate" in result:
                 torrent = result["torrent-duplicate"]
